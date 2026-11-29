@@ -160,6 +160,8 @@ fix_group_0-0");
 // STAGE 2: 3 Level Interest Point Refinement for channel alignment
 // --------------------------------------------------------------------
 
+// Detect points per view: grouping tiles fuses the entire stitched volume in RAM.
+
 // select= xml file path to the ome.zarr.xml file
 // downsample_in_x/y/z = downsampling factors for alignment (1 = no downsampling)
 
@@ -179,6 +181,8 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={12}x \
@@ -225,6 +229,8 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={14}x \
@@ -271,6 +277,8 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={16}x \
@@ -425,6 +433,8 @@ fix_group_0-0");
 // STAGE 2: 3 Level Interest Point Refinement for channel alignment
 // --------------------------------------------------------------------
 
+// Detect points per view: grouping tiles fuses the entire stitched volume in RAM.
+
 // select= xml file path to the ome.zarr.xml file
 // downsample_in_x/y/z = downsampling factors for alignment (1 = no downsampling)
 
@@ -444,6 +454,8 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={12}x \
@@ -490,6 +502,8 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={14}x \
@@ -536,6 +550,8 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={16}x \

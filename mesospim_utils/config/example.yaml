@@ -226,6 +226,7 @@ bigstitcher:
   # Adaptive overlap-driven downsampling target (px); used when downsample_in_x/y is 'overlap'
   min_overlap_strip_px: 150
   downsample_refinement: 'automated' # Controls the downsampling factor in X/Y/Z for the refinement step in BigStitcher. Suggest 8/8/4 or 4/4/2 for large datasets.
+  # Interest points are detected per view; grouping tiles first materializes a temporary fused volume in RAM.
   # DoG detection intensity gating; macro keys verified against BigStitcher 3.0.8. 'off' preserves prior behavior
   dog_intensity_mode: 'off' # 'off' | 'common' (use_same_min_&_max_intensity_for_all_views=true) | 'fixed' (explicit values below)
   dog_min_intensity: 0.0

@@ -49,6 +49,7 @@ BIGSTITCHER_SELF_CALIBRATION_THRESHOLD_PCT,
 BIGSTITCHER_SELF_CALIBRATION_CORRECTION,
 BIGSTITCHER_CHROMATIC_CORRECTION,
 BIGSTITCHER_ENABLE_SHARDING,
+FIJI_DISTRIBUTION,
 OMEZARR_OME_VERSION
 )
 
@@ -62,6 +63,26 @@ from bigstitcher_macro_templates import (
 
 # INIT typer cmdline interface
 app = typer.Typer()
+
+
+def _use_modern_interest_point_detector(macro: str) -> str:
+    """Call the current detector explicitly; Fiji-Latest also registers an obsolete command with the same name."""
+    if FIJI_DISTRIBUTION != 'latest':
+        return macro
+
+    pattern = r'run\("Detect Interest Points for Registration",\s*("select=[^"\n]*")\);'
+    macro, count = re.subn(
+        pattern,
+        lambda match: (
+            f'call("ij.Macro.setOptions", {match.group(1)});\n'
+            'call("ij.IJ.runPlugIn", "net.preibisch.mvrecon.fiji.plugin.Interest_Point_Detection", "");\n'
+            'call("ij.Macro.setOptions", "");'
+        ),
+        macro,
+    )
+    if count != 3:
+        raise ValueError(f'Expected three BigStitcher interest-point detection stages, found {count}')
+    return macro
 
 
 def _dog_intensity_kwargs():
@@ -213,6 +234,7 @@ def get_bigstitcher_omezarr_alignment_marco(
         enable_sharding_line=("enable_sharding \\\n" if BIGSTITCHER_ENABLE_SHARDING else ""),
         **_dog_intensity_kwargs()
     )
+    macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         # compare grouping lets the global optimizer absorb the inter-channel
         # (chromatic) offset into per-(tile, channel) transforms
@@ -273,6 +295,7 @@ def get_bigstitcher_hdf5_alignment_marco(
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
         **_dog_intensity_kwargs()
     )
+    macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         macro = macro.replace('how_to_treat_channels=group', 'how_to_treat_channels=compare')
     if path_to_write_macro:
@@ -631,6 +654,7 @@ def get_bigstitcher_align_only_macro(
         enable_sharding_line=("enable_sharding \\\n" if BIGSTITCHER_ENABLE_SHARDING else ""),
         **_dog_intensity_kwargs()
     )
+    macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         macro = macro.replace('how_to_treat_channels=group', 'how_to_treat_channels=compare')
     if path_to_write_macro:
@@ -1183,10 +1207,6 @@ def mesospim_metadata_to_bigstitcher_xml(
     imageloader = ET.SubElement(sequence_description, 'ImageLoader')
     imageloader.set('format', 'bdv.multimg.zarr')
     imageloader.set('version', '3.0')
-    # The declared zarr version must match the converter's output: sharded
-    # OME-Zarr 0.5 sources are zarr v3 groups (zarr.json, no .zattrs) - the
-    # bdv.multimg.zarr loader reads null multiscales if the XML says ZarrV2.
-    imageloader.set('zarr.version', 'ZarrV3' if OMEZARR_OME_VERSION == '0.5' else 'ZarrV2')
 
     # spimdata/SequenceDescription/ViewSetups:
     viewsetups = ET.SubElement(sequence_description, 'ViewSetups')
@@ -1200,6 +1220,17 @@ def mesospim_metadata_to_bigstitcher_xml(
     else:
         parent_dir_name = output_xml_path.parent.name
         zarr.text = f'{parent_dir_name}.ome.zarr'
+
+    # Existing microscope tiles can be v2 even when the converter is configured
+    # for v3. Fiji must use the version of the actual tile, not the config default.
+    first_tile = output_xml_path.parent / zarr.text / first_metadata_entry['file_name']
+    if (first_tile / 'zarr.json').is_file():
+        zarr_version = 'ZarrV3'
+    elif (first_tile / '.zgroup').is_file():
+        zarr_version = 'ZarrV2'
+    else:
+        zarr_version = 'ZarrV3' if OMEZARR_OME_VERSION == '0.5' else 'ZarrV2'
+    imageloader.set('zarr.version', zarr_version)
 
     # spimdata/SequenceDescription/ImageLoader/zgroups
     zgroups = ET.SubElement(imageloader, 'zgroups')
