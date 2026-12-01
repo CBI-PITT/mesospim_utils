@@ -198,6 +198,8 @@ BIGSTITCHER_LINK_RELATIVE = float(BIGSTITCHER.get('link_relative', 2.5))
 BIGSTITCHER_LINK_ABSOLUTE = float(BIGSTITCHER.get('link_absolute', 3.5))
 BIGSTITCHER_ICP_MAXIMUM_ERROR = int(BIGSTITCHER.get('icp_maximum_error', 5))
 BIGSTITCHER_ICP_LAMBDA = float(BIGSTITCHER.get('icp_lambda', 0.10))
+BIGSTITCHER_REFINEMENT_COARSER_LEVELS = int(BIGSTITCHER.get('refinement_coarser_levels', 1))
+BIGSTITCHER_DOG_MAX_DETECTIONS = int(BIGSTITCHER.get('dog_max_detections', 3000))
 
 # Adaptive STAGE 1 downsampling from the metadata overlap: 'overlap' as a
 # downsample_in_x/y/z value computes the largest lateral downsample keeping the
