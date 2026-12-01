@@ -181,6 +181,7 @@ The only required argument is the directory location of the MesoSPIM data. Every
 | `--num-parallel` | config `slurm.decon.PARALLEL_JOBS` | How many tiles are deconvolved in parallel in the SLURM array |
 | `--basicpy` / `--no-basicpy` | off | Run BaSiCPy flat-field correction after deconvolution and before gain correction |
 | `--gain-correction` / `--no-gain-correction` | off | Run gain correction after deconvolution and BaSiCPy |
+| `--interest-points` / `--no-interest-points` | on | Run or skip the three interest-point detection and ICP refinement passes. Phase-correlation tile registration and global optimization still run |
 | `--ims-resolution-level` | `0` | OME-Zarr multiscale level converted when `--final-file-type ims` or `tiff` |
 | `--supernice` | off | Submit all downstream SLURM jobs with an elevated nice value |
 
@@ -197,6 +198,9 @@ uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of
 
 # Skip deconvolution entirely (metadata, stitching and fusion only)
 uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of_mesospim_acquisition_directory> --no-decon
+
+# Register tiles by phase correlation and global optimization without interest-point/ICP refinement
+uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of_mesospim_acquisition_directory> --no-interest-points
 
 # Trigger deconvolution when the metadata has no refractive index
 uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of_mesospim_acquisition_directory> --refractive-index 1.561
@@ -239,6 +243,8 @@ Re-running the chain on the same dataset skips work that is already complete: ti
 # 7) BigStitcher alignment and fusion run on SLURM using Fiji/BigStitcher.
 # 8) Final output is produced as OME-Zarr, HDF5, TIFF series, or IMS depending on `--final-file-type`.
 ```
+
+With `--no-interest-points`, step 7 still registers tiles by phase correlation and global optimization, then fuses them. It skips all three DoG detection and ICP refinement passes; alignment accuracy may differ, especially between channels. When `bigstitcher.chromatic_correction` is enabled, Stage 1 still compares channels individually. An already complete montage may cause BigStitcher to be skipped on a rerun regardless of this flag.
 
 When `--final-file-type tiff`, BigStitcher still fuses to a montage OME-Zarr first, then the fused dataset is extracted as a TIFF series and processing stops there.
 

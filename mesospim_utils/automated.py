@@ -144,7 +144,7 @@ def queue_bigstitcher_xml(dir_loc: Path, collection_dir: Path, after_job_number:
     )
 
 
-def queue_bigstitcher_alignment(dir_loc: Path, collection_dir: Path, final_file_type: str, ims_resolution_level: int = 0, after_job_number: int = None, supernice: bool = False):
+def queue_bigstitcher_alignment(dir_loc: Path, collection_dir: Path, final_file_type: str, ims_resolution_level: int = 0, after_job_number: int = None, supernice: bool = False, interest_points: bool = True):
     from constants import SLURM_PARAMETERS_FOR_BIGSTITCHER
 
     if final_file_type.lower() in {'ims', 'tiff'}:
@@ -163,6 +163,8 @@ def queue_bigstitcher_alignment(dir_loc: Path, collection_dir: Path, final_file_
     cmd += f' --ims-resolution-level {ims_resolution_level}'
     if supernice:
         cmd += ' --supernice'
+    if not interest_points:
+        cmd += ' --no-interest-points'
 
     return wrap_slurm(
         cmd,
@@ -191,7 +193,8 @@ def automated_method_slurm(dir_loc: Path,
                            basicpy: Annotated[bool,typer.Option(help="Run BaSiCPy flat-field correction after deconvolution and before gain correction")]=False,
                            gain_correction: Annotated[bool,typer.Option(help="Run gain correction after deconvolution and BaSiCPy")]=False,
                            ims_resolution_level: Annotated[int,typer.Option(help="OME-Zarr multiscale resolution level to convert when --final-file-type ims or tiff")]=0,
-                           supernice: Annotated[bool,typer.Option(help="Submit all downstream slurm jobs will elevated nice value")]=False
+                           supernice: Annotated[bool,typer.Option(help="Submit all downstream slurm jobs will elevated nice value")]=False,
+                           interest_points: Annotated[bool,typer.Option(help="Run three interest-point detection and ICP refinement passes after phase-correlation registration")]=True
                            ):
     '''
     Automate the processing of all data in a mesospim directory using SLURM
@@ -339,7 +342,7 @@ def automated_method_slurm(dir_loc: Path,
         print('Setting up script to manage BigStitcher conversions after OME-Zarr preprocessing/deconvolution')
         job_number = queue_bigstitcher_xml(dir_loc, out_dir, after_job_number=job_number, supernice=supernice)
         print(f'Queued BigStitcher XML build process number: {job_number}')
-        job_number = queue_bigstitcher_alignment(dir_loc, out_dir, final_file_type, ims_resolution_level=ims_resolution_level, after_job_number=job_number, supernice=supernice)
+        job_number = queue_bigstitcher_alignment(dir_loc, out_dir, final_file_type, ims_resolution_level=ims_resolution_level, after_job_number=job_number, supernice=supernice, interest_points=interest_points)
         print(f'Dependency process number: {job_number}')
 
 
@@ -449,7 +452,7 @@ def get_intermediate_file_type_for_bigstitcher_alignment(final_file_type: str):
 
 
 @app.command()
-def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file_type: str='omezarr', ims_resolution_level: int=0, supernice: bool=False, stages: str='align+fuse'):
+def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file_type: str='omezarr', ims_resolution_level: int=0, supernice: bool=False, stages: str='align+fuse', interest_points: Annotated[bool, typer.Option(help="Run interest-point detection and ICP refinement after phase-correlation registration")]=True):
 
     if supernice:
         set_super_nice()
@@ -490,7 +493,7 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
         print(f'Skipping BigStitcher rerun: {skip_reason}')
         job_number = None
     elif stages == 'align':
-        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, stages=stages)
+        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, stages=stages, interest_points=interest_points)
         cmd = BIGSTITCHER_ALIGN_TEMPLATE.format(macro_file)
         cmd += f' && printf "BIGSTITCHER_ALIGN_SUCCESS: {Path(macro_file).name}\\n"'
         job_number = wrap_slurm(cmd, SLURM_PARAMETERS_FOR_BIGSTITCHER, slurm_log_dir,
@@ -507,7 +510,7 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
                                 after_slurm_jobs=None, username=username, log_suffix=f'fuse_only_bigstitcher')
         print(f'BigStitcher fuse-only process number: {job_number}')
     else:
-        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type)
+        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, interest_points=interest_points)
         cmd = BIGSTITCHER_ALIGN_TEMPLATE.format(macro_file)
         # -nt (not just -e): a stale container from a previous run must not
         # count as success when BigStitcher refuses to create it

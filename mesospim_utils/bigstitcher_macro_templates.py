@@ -1915,12 +1915,17 @@ call("java.lang.System.exit", "0");
 _OME_TEMPLATE = BIGSTITCHER_ALIGN_OMEZARR_OUT
 _OME_STAGE3_AT = _OME_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 3: Image Fusion into OME-Zarr')
 _OME_STAGE1_AT = _OME_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 1: Tile alignment using channels=[Average Channels]')
+_OME_STAGE2_AT = _OME_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 2: 3 Level Interest Point Refinement')
 _EXIT_LINES = '\n// hard-exit JVM so Slurm releases resources\ncall("java.lang.System.exit", "0");\n'
 
 BIGSTITCHER_ALIGN_ONLY_OUT = _OME_TEMPLATE[:_OME_STAGE3_AT] + _EXIT_LINES
+BIGSTITCHER_ALIGN_ONLY_NO_INTEREST_POINTS_OUT = _OME_TEMPLATE[:_OME_STAGE2_AT] + _EXIT_LINES
+BIGSTITCHER_ALIGN_OMEZARR_NO_INTEREST_POINTS_OUT = _OME_TEMPLATE[:_OME_STAGE2_AT] + _OME_TEMPLATE[_OME_STAGE3_AT:]
 BIGSTITCHER_FUSE_ONLY_OMEZARR_OUT = _OME_TEMPLATE[:_OME_STAGE1_AT] + _OME_TEMPLATE[_OME_STAGE3_AT:]
 
 _HDF_TEMPLATE = BIGSTITCHER_ALIGN_HDF5_OUT
 _HDF_STAGE3_AT = _HDF_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 3: Image Fusion into HDF5')
 _HDF_STAGE1_AT = _HDF_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 1: Tile alignment using channels=[Average Channels]')
+_HDF_STAGE2_AT = _HDF_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 2: 3 Level Interest Point Refinement')
+BIGSTITCHER_ALIGN_HDF5_NO_INTEREST_POINTS_OUT = _HDF_TEMPLATE[:_HDF_STAGE2_AT] + _HDF_TEMPLATE[_HDF_STAGE3_AT:]
 BIGSTITCHER_FUSE_ONLY_HDF5_OUT = _HDF_TEMPLATE[:_HDF_STAGE1_AT] + _HDF_TEMPLATE[_HDF_STAGE3_AT:]

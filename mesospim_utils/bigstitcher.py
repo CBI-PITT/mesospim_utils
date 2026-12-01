@@ -58,8 +58,11 @@ OMEZARR_OME_VERSION
 
 from bigstitcher_macro_templates import (
     BIGSTITCHER_ALIGN_OMEZARR_OUT,
+    BIGSTITCHER_ALIGN_OMEZARR_NO_INTEREST_POINTS_OUT,
     BIGSTITCHER_ALIGN_HDF5_OUT,
+    BIGSTITCHER_ALIGN_HDF5_NO_INTEREST_POINTS_OUT,
     BIGSTITCHER_ALIGN_ONLY_OUT,
+    BIGSTITCHER_ALIGN_ONLY_NO_INTEREST_POINTS_OUT,
     BIGSTITCHER_FUSE_ONLY_OMEZARR_OUT,
     BIGSTITCHER_FUSE_ONLY_HDF5_OUT
 )
@@ -200,6 +203,11 @@ def _resolve_automated_sampling(
     return downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement
 
 
+def _refinement_sampling(downsample_refinement, interest_points: bool):
+    # No-ICP macros have no refinement placeholders and need no refinement pyramid.
+    return downsample_refinement if interest_points else [[None, None, None]] * 3
+
+
 def get_bigstitcher_omezarr_alignment_marco(
     input_omezarr_xml_path: Path,
     output_omezarr_path: Path,
@@ -214,7 +222,8 @@ def get_bigstitcher_omezarr_alignment_marco(
     block_size_factor_y: int=BLOCKSIZE_FACTOR_Y,
     block_size_factor_z: int=BLOCKSIZE_FACTOR_Z,
     subsampling_factors: str=SUBSAMPLING_FACTORS,
-    downsample_refinement: str=DOWNSAMPLE_REFINEMENT
+    downsample_refinement: str=DOWNSAMPLE_REFINEMENT,
+    interest_points: bool=True
 ):
     '''
     Generate BigStitcher macro for aligning omezarr data
@@ -223,10 +232,12 @@ def get_bigstitcher_omezarr_alignment_marco(
     '''
 
     downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement = _resolve_automated_sampling(
-        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement)
+        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors,
+        downsample_refinement if interest_points else 'not_automated')
+    downsample_refinement = _refinement_sampling(downsample_refinement, interest_points)
 
-
-    macro = BIGSTITCHER_ALIGN_OMEZARR_OUT.format(
+    template = BIGSTITCHER_ALIGN_OMEZARR_OUT if interest_points else BIGSTITCHER_ALIGN_OMEZARR_NO_INTEREST_POINTS_OUT
+    macro = template.format(
         ensure_path(input_omezarr_xml_path).as_posix(),
         downsample_in_x,
         downsample_in_y,
@@ -251,9 +262,10 @@ def get_bigstitcher_omezarr_alignment_marco(
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
         enable_sharding_line=("enable_sharding \\\n" if BIGSTITCHER_ENABLE_SHARDING else ""),
         **_dog_intensity_kwargs(),
-        **_dog_limit_kwargs()
+        **(_dog_limit_kwargs() if interest_points else {'dog_max_detections': 0})
     )
-    macro = _use_modern_interest_point_detector(macro)
+    if interest_points:
+        macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         # compare grouping lets the global optimizer absorb the inter-channel
         # (chromatic) offset into per-(tile, channel) transforms
@@ -277,7 +289,8 @@ def get_bigstitcher_hdf5_alignment_marco(
     block_size_factor_y: int=BLOCKSIZE_FACTOR_Y,
     block_size_factor_z: int=BLOCKSIZE_FACTOR_Z,
     subsampling_factors: str=SUBSAMPLING_FACTORS,
-    downsample_refinement: str=DOWNSAMPLE_REFINEMENT
+    downsample_refinement: str=DOWNSAMPLE_REFINEMENT,
+    interest_points: bool=True
 ):
     '''
     Generate BigStitcher macro for aligning omezarr data
@@ -286,10 +299,12 @@ def get_bigstitcher_hdf5_alignment_marco(
     '''
 
     downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement = _resolve_automated_sampling(
-        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement)
+        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors,
+        downsample_refinement if interest_points else 'not_automated')
+    downsample_refinement = _refinement_sampling(downsample_refinement, interest_points)
 
-
-    macro = BIGSTITCHER_ALIGN_HDF5_OUT.format(
+    template = BIGSTITCHER_ALIGN_HDF5_OUT if interest_points else BIGSTITCHER_ALIGN_HDF5_NO_INTEREST_POINTS_OUT
+    macro = template.format(
         ensure_path(input_omezarr_xml_path).as_posix(),
         downsample_in_x,
         downsample_in_y,
@@ -313,9 +328,10 @@ def get_bigstitcher_hdf5_alignment_marco(
         icp_maximum_error=str(BIGSTITCHER_ICP_MAXIMUM_ERROR),
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
         **_dog_intensity_kwargs(),
-        **_dog_limit_kwargs()
+        **(_dog_limit_kwargs() if interest_points else {'dog_max_detections': 0})
     )
-    macro = _use_modern_interest_point_detector(macro)
+    if interest_points:
+        macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         macro = macro.replace('how_to_treat_channels=group', 'how_to_treat_channels=compare')
     if path_to_write_macro:
@@ -640,7 +656,8 @@ def get_bigstitcher_align_only_macro(
     downsample_in_x: str=DOWNSAMPLE_IN_X,
     downsample_in_y: str=DOWNSAMPLE_IN_Y,
     downsample_in_z: str=DOWNSAMPLE_IN_Z,
-    downsample_refinement: str=DOWNSAMPLE_REFINEMENT
+    downsample_refinement: str=DOWNSAMPLE_REFINEMENT,
+    interest_points: bool=True
 ):
     '''
     Generate BigStitcher macro for STAGE 1 (pairwise shifts + global optimization) and
@@ -650,9 +667,12 @@ def get_bigstitcher_align_only_macro(
     '''
 
     downsample_in_x, downsample_in_y, downsample_in_z, _, downsample_refinement = _resolve_automated_sampling(
-        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, 'not_automated', downsample_refinement)
+        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, 'not_automated',
+        downsample_refinement if interest_points else 'not_automated')
+    downsample_refinement = _refinement_sampling(downsample_refinement, interest_points)
 
-    macro = BIGSTITCHER_ALIGN_ONLY_OUT.format(
+    template = BIGSTITCHER_ALIGN_ONLY_OUT if interest_points else BIGSTITCHER_ALIGN_ONLY_NO_INTEREST_POINTS_OUT
+    macro = template.format(
         ensure_path(input_omezarr_xml_path).as_posix(),
         downsample_in_x,
         downsample_in_y,
@@ -673,9 +693,10 @@ def get_bigstitcher_align_only_macro(
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
         enable_sharding_line=("enable_sharding \\\n" if BIGSTITCHER_ENABLE_SHARDING else ""),
         **_dog_intensity_kwargs(),
-        **_dog_limit_kwargs()
+        **(_dog_limit_kwargs() if interest_points else {'dog_max_detections': 0})
     )
-    macro = _use_modern_interest_point_detector(macro)
+    if interest_points:
+        macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         macro = macro.replace('how_to_treat_channels=group', 'how_to_treat_channels=compare')
     if path_to_write_macro:
@@ -775,7 +796,7 @@ def get_bigstitcher_hdf5_fuse_only_macro(
     return macro
 
 
-def make_bigstitcher_slurm_dir_and_macro(path: Path, format: str='omezarr', stages: str='align+fuse'):
+def make_bigstitcher_slurm_dir_and_macro(path: Path, format: str='omezarr', stages: str='align+fuse', interest_points: bool=True):
     '''
     Takes path where bigstitcher metadata xml and
     makes a bigsitcher dir, backup of xml file,
@@ -810,12 +831,12 @@ def make_bigstitcher_slurm_dir_and_macro(path: Path, format: str='omezarr', stag
     if stages == 'align+fuse':
         macro_file = bigstitcher_dir / 'macro.ijm'
         if format == 'omezarr':
-            _ = get_bigstitcher_omezarr_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file)
+            _ = get_bigstitcher_omezarr_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file, interest_points=interest_points)
         elif format == 'hdf5':
-            _ = get_bigstitcher_hdf5_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file)
+            _ = get_bigstitcher_hdf5_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file, interest_points=interest_points)
     elif stages == 'align':
         macro_file = bigstitcher_dir / 'macro_align.ijm'
-        _ = get_bigstitcher_align_only_macro(omezarr_xml, macro_file)
+        _ = get_bigstitcher_align_only_macro(omezarr_xml, macro_file, interest_points=interest_points)
     elif stages == 'fuse':
         macro_file = bigstitcher_dir / 'macro_fuse.ijm'
         if format == 'omezarr':
