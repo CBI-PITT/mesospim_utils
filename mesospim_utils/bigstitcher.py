@@ -16,6 +16,7 @@ import shutil
 import json
 import re
 from datetime import datetime
+from urllib.parse import unquote, urlparse
 
 # Installed Package imports
 import zarr
@@ -41,6 +42,8 @@ BIGSTITCHER_LINK_RELATIVE,
 BIGSTITCHER_LINK_ABSOLUTE,
 BIGSTITCHER_ICP_MAXIMUM_ERROR,
 BIGSTITCHER_ICP_LAMBDA,
+BIGSTITCHER_REFINEMENT_COARSER_LEVELS,
+BIGSTITCHER_DOG_MAX_DETECTIONS,
 BIGSTITCHER_MIN_OVERLAP_STRIP_PX,
 BIGSTITCHER_DOG_INTENSITY_MODE,
 BIGSTITCHER_DOG_MIN_INTENSITY,
@@ -49,19 +52,43 @@ BIGSTITCHER_SELF_CALIBRATION_THRESHOLD_PCT,
 BIGSTITCHER_SELF_CALIBRATION_CORRECTION,
 BIGSTITCHER_CHROMATIC_CORRECTION,
 BIGSTITCHER_ENABLE_SHARDING,
+FIJI_DISTRIBUTION,
 OMEZARR_OME_VERSION
 )
 
 from bigstitcher_macro_templates import (
     BIGSTITCHER_ALIGN_OMEZARR_OUT,
+    BIGSTITCHER_ALIGN_OMEZARR_NO_INTEREST_POINTS_OUT,
     BIGSTITCHER_ALIGN_HDF5_OUT,
+    BIGSTITCHER_ALIGN_HDF5_NO_INTEREST_POINTS_OUT,
     BIGSTITCHER_ALIGN_ONLY_OUT,
+    BIGSTITCHER_ALIGN_ONLY_NO_INTEREST_POINTS_OUT,
     BIGSTITCHER_FUSE_ONLY_OMEZARR_OUT,
     BIGSTITCHER_FUSE_ONLY_HDF5_OUT
 )
 
 # INIT typer cmdline interface
 app = typer.Typer()
+
+
+def _use_modern_interest_point_detector(macro: str) -> str:
+    """Call the current detector explicitly; Fiji-Latest also registers an obsolete command with the same name."""
+    if FIJI_DISTRIBUTION != 'latest':
+        return macro
+
+    pattern = r'run\("Detect Interest Points for Registration",\s*("select=[^"\n]*")\);'
+    macro, count = re.subn(
+        pattern,
+        lambda match: (
+            f'call("ij.Macro.setOptions", {match.group(1)});\n'
+            'call("ij.IJ.runPlugIn", "net.preibisch.mvrecon.fiji.plugin.Interest_Point_Detection", "");\n'
+            'call("ij.Macro.setOptions", "");'
+        ),
+        macro,
+    )
+    if count != 3:
+        raise ValueError(f'Expected three BigStitcher interest-point detection stages, found {count}')
+    return macro
 
 
 def _dog_intensity_kwargs():
@@ -90,6 +117,17 @@ def _dog_intensity_kwargs():
         'dog_intensity_mode': mode,
         'dog_min_intensity': f'{BIGSTITCHER_DOG_MIN_INTENSITY:g}',
         'dog_max_intensity': f'{BIGSTITCHER_DOG_MAX_INTENSITY:g}',
+    }
+
+
+def _dog_limit_kwargs():
+    if BIGSTITCHER_DOG_MAX_DETECTIONS < 0:
+        raise ValueError('bigstitcher.dog_max_detections must be nonnegative (0 disables the limit)')
+    limit = BIGSTITCHER_DOG_MAX_DETECTIONS if FIJI_DISTRIBUTION == 'latest' else 0
+    return {
+        'dog_max_detections': limit,
+        'dog_limit_first': 'limit_amount_of_detections ' if limit else '',
+        'dog_limit_sub': f'maximum_number={limit} type_of_detections_to_use=Brightest ' if limit else '',
     }
 
 
@@ -136,7 +174,7 @@ def _resolve_automated_sampling(
     if overlap_downsample:
         downsample_in_x, downsample_in_y, downsample_in_z = _resolve_overlap_downsampling(input_omezarr_xml_path)
 
-    if (automated_downsample or automated_subsampling or automated_refinement_sampling) and not overlap_downsample:
+    if automated_subsampling or automated_refinement_sampling or (automated_downsample and not overlap_downsample):
         _, scale_factors_list_zyx, subsampling_str = determine_sampling_factors_for_bigstitcher(input_omezarr_xml_path)
         sampling_num_max_idx = len(scale_factors_list_zyx) - 1
 
@@ -150,15 +188,24 @@ def _resolve_automated_sampling(
         downsample_in_z = scale_for_downsample_zyx[0]
 
     if automated_refinement_sampling:
-        # Setup 3 stage refinement for channel alignment
-        # Start on level 5 (~16x in xy, if it exists) for initial coarse alignment, then level 4 for medium refinement, then level 3 for fine refinement
-        starting_level = 4 if sampling_num_max_idx >= 4 else sampling_num_max_idx
-        starting_level += 1
-        downsample_refinement = list(reversed(scale_factors_list_zyx[starting_level-3:starting_level]))  # 5th downsample factor (1,1,1),(2,2,1),(4,4,2),(8,8,4)
-        # downsample_refinement list of tuples lowest res to highest res [(8,8,4),(4,4,2),(2,2,1)]
+        if BIGSTITCHER_REFINEMENT_COARSER_LEVELS < 0:
+            raise ValueError('bigstitcher.refinement_coarser_levels must be nonnegative')
+        if len(scale_factors_list_zyx) < 3:
+            raise ValueError(f'At least three multiscale levels are needed for refinement: {input_omezarr_xml_path}')
+        # The detector supports at most 8x Z downsampling, even if the source pyramid has more.
+        last_level = min(sampling_num_max_idx, 4 + BIGSTITCHER_REFINEMENT_COARSER_LEVELS)
+        downsample_refinement = [
+            [min(8, z), y, x]
+            for z, y, x in reversed(scale_factors_list_zyx[last_level - 2:last_level + 1])
+        ]
         print(f'{downsample_refinement=}')
 
     return downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement
+
+
+def _refinement_sampling(downsample_refinement, interest_points: bool):
+    # No-ICP macros have no refinement placeholders and need no refinement pyramid.
+    return downsample_refinement if interest_points else [[None, None, None]] * 3
 
 
 def get_bigstitcher_omezarr_alignment_marco(
@@ -175,7 +222,8 @@ def get_bigstitcher_omezarr_alignment_marco(
     block_size_factor_y: int=BLOCKSIZE_FACTOR_Y,
     block_size_factor_z: int=BLOCKSIZE_FACTOR_Z,
     subsampling_factors: str=SUBSAMPLING_FACTORS,
-    downsample_refinement: str=DOWNSAMPLE_REFINEMENT
+    downsample_refinement: str=DOWNSAMPLE_REFINEMENT,
+    interest_points: bool=True
 ):
     '''
     Generate BigStitcher macro for aligning omezarr data
@@ -184,10 +232,12 @@ def get_bigstitcher_omezarr_alignment_marco(
     '''
 
     downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement = _resolve_automated_sampling(
-        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement)
+        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors,
+        downsample_refinement if interest_points else 'not_automated')
+    downsample_refinement = _refinement_sampling(downsample_refinement, interest_points)
 
-
-    macro = BIGSTITCHER_ALIGN_OMEZARR_OUT.format(
+    template = BIGSTITCHER_ALIGN_OMEZARR_OUT if interest_points else BIGSTITCHER_ALIGN_OMEZARR_NO_INTEREST_POINTS_OUT
+    macro = template.format(
         ensure_path(input_omezarr_xml_path).as_posix(),
         downsample_in_x,
         downsample_in_y,
@@ -211,8 +261,11 @@ def get_bigstitcher_omezarr_alignment_marco(
         icp_maximum_error=str(BIGSTITCHER_ICP_MAXIMUM_ERROR),
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
         enable_sharding_line=("enable_sharding \\\n" if BIGSTITCHER_ENABLE_SHARDING else ""),
-        **_dog_intensity_kwargs()
+        **_dog_intensity_kwargs(),
+        **(_dog_limit_kwargs() if interest_points else {'dog_max_detections': 0})
     )
+    if interest_points:
+        macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         # compare grouping lets the global optimizer absorb the inter-channel
         # (chromatic) offset into per-(tile, channel) transforms
@@ -236,7 +289,8 @@ def get_bigstitcher_hdf5_alignment_marco(
     block_size_factor_y: int=BLOCKSIZE_FACTOR_Y,
     block_size_factor_z: int=BLOCKSIZE_FACTOR_Z,
     subsampling_factors: str=SUBSAMPLING_FACTORS,
-    downsample_refinement: str=DOWNSAMPLE_REFINEMENT
+    downsample_refinement: str=DOWNSAMPLE_REFINEMENT,
+    interest_points: bool=True
 ):
     '''
     Generate BigStitcher macro for aligning omezarr data
@@ -245,10 +299,12 @@ def get_bigstitcher_hdf5_alignment_marco(
     '''
 
     downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement = _resolve_automated_sampling(
-        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors, downsample_refinement)
+        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, subsampling_factors,
+        downsample_refinement if interest_points else 'not_automated')
+    downsample_refinement = _refinement_sampling(downsample_refinement, interest_points)
 
-
-    macro = BIGSTITCHER_ALIGN_HDF5_OUT.format(
+    template = BIGSTITCHER_ALIGN_HDF5_OUT if interest_points else BIGSTITCHER_ALIGN_HDF5_NO_INTEREST_POINTS_OUT
+    macro = template.format(
         ensure_path(input_omezarr_xml_path).as_posix(),
         downsample_in_x,
         downsample_in_y,
@@ -271,8 +327,11 @@ def get_bigstitcher_hdf5_alignment_marco(
         link_absolute=f"{BIGSTITCHER_LINK_ABSOLUTE:.3f}",
         icp_maximum_error=str(BIGSTITCHER_ICP_MAXIMUM_ERROR),
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
-        **_dog_intensity_kwargs()
+        **_dog_intensity_kwargs(),
+        **(_dog_limit_kwargs() if interest_points else {'dog_max_detections': 0})
     )
+    if interest_points:
+        macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         macro = macro.replace('how_to_treat_channels=group', 'how_to_treat_channels=compare')
     if path_to_write_macro:
@@ -597,7 +656,8 @@ def get_bigstitcher_align_only_macro(
     downsample_in_x: str=DOWNSAMPLE_IN_X,
     downsample_in_y: str=DOWNSAMPLE_IN_Y,
     downsample_in_z: str=DOWNSAMPLE_IN_Z,
-    downsample_refinement: str=DOWNSAMPLE_REFINEMENT
+    downsample_refinement: str=DOWNSAMPLE_REFINEMENT,
+    interest_points: bool=True
 ):
     '''
     Generate BigStitcher macro for STAGE 1 (pairwise shifts + global optimization) and
@@ -607,9 +667,12 @@ def get_bigstitcher_align_only_macro(
     '''
 
     downsample_in_x, downsample_in_y, downsample_in_z, _, downsample_refinement = _resolve_automated_sampling(
-        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, 'not_automated', downsample_refinement)
+        input_omezarr_xml_path, downsample_in_x, downsample_in_y, downsample_in_z, 'not_automated',
+        downsample_refinement if interest_points else 'not_automated')
+    downsample_refinement = _refinement_sampling(downsample_refinement, interest_points)
 
-    macro = BIGSTITCHER_ALIGN_ONLY_OUT.format(
+    template = BIGSTITCHER_ALIGN_ONLY_OUT if interest_points else BIGSTITCHER_ALIGN_ONLY_NO_INTEREST_POINTS_OUT
+    macro = template.format(
         ensure_path(input_omezarr_xml_path).as_posix(),
         downsample_in_x,
         downsample_in_y,
@@ -629,8 +692,11 @@ def get_bigstitcher_align_only_macro(
         icp_maximum_error=str(BIGSTITCHER_ICP_MAXIMUM_ERROR),
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
         enable_sharding_line=("enable_sharding \\\n" if BIGSTITCHER_ENABLE_SHARDING else ""),
-        **_dog_intensity_kwargs()
+        **_dog_intensity_kwargs(),
+        **(_dog_limit_kwargs() if interest_points else {'dog_max_detections': 0})
     )
+    if interest_points:
+        macro = _use_modern_interest_point_detector(macro)
     if BIGSTITCHER_CHROMATIC_CORRECTION:
         macro = macro.replace('how_to_treat_channels=group', 'how_to_treat_channels=compare')
     if path_to_write_macro:
@@ -676,7 +742,8 @@ def get_bigstitcher_omezarr_fuse_only_macro(
         icp_maximum_error=str(BIGSTITCHER_ICP_MAXIMUM_ERROR),
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
         enable_sharding_line=("enable_sharding \\\n" if BIGSTITCHER_ENABLE_SHARDING else ""),
-        **_dog_intensity_kwargs()
+        **_dog_intensity_kwargs(),
+        **_dog_limit_kwargs()
     )
     if path_to_write_macro:
         with open(path_to_write_macro, 'w') as f:
@@ -720,7 +787,8 @@ def get_bigstitcher_hdf5_fuse_only_macro(
         link_absolute=f"{BIGSTITCHER_LINK_ABSOLUTE:.3f}",
         icp_maximum_error=str(BIGSTITCHER_ICP_MAXIMUM_ERROR),
         icp_lambda=f"{BIGSTITCHER_ICP_LAMBDA:.2f}",
-        **_dog_intensity_kwargs()
+        **_dog_intensity_kwargs(),
+        **_dog_limit_kwargs()
     )
     if path_to_write_macro:
         with open(path_to_write_macro, 'w') as f:
@@ -728,7 +796,7 @@ def get_bigstitcher_hdf5_fuse_only_macro(
     return macro
 
 
-def make_bigstitcher_slurm_dir_and_macro(path: Path, format: str='omezarr', stages: str='align+fuse'):
+def make_bigstitcher_slurm_dir_and_macro(path: Path, format: str='omezarr', stages: str='align+fuse', interest_points: bool=True):
     '''
     Takes path where bigstitcher metadata xml and
     makes a bigsitcher dir, backup of xml file,
@@ -763,12 +831,12 @@ def make_bigstitcher_slurm_dir_and_macro(path: Path, format: str='omezarr', stag
     if stages == 'align+fuse':
         macro_file = bigstitcher_dir / 'macro.ijm'
         if format == 'omezarr':
-            _ = get_bigstitcher_omezarr_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file)
+            _ = get_bigstitcher_omezarr_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file, interest_points=interest_points)
         elif format == 'hdf5':
-            _ = get_bigstitcher_hdf5_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file)
+            _ = get_bigstitcher_hdf5_alignment_marco(omezarr_xml, fused_out_dir_or_file, macro_file, interest_points=interest_points)
     elif stages == 'align':
         macro_file = bigstitcher_dir / 'macro_align.ijm'
-        _ = get_bigstitcher_align_only_macro(omezarr_xml, macro_file)
+        _ = get_bigstitcher_align_only_macro(omezarr_xml, macro_file, interest_points=interest_points)
     elif stages == 'fuse':
         macro_file = bigstitcher_dir / 'macro_fuse.ijm'
         if format == 'omezarr':
@@ -833,8 +901,21 @@ def determine_sampling_factors_for_bigstitcher(omezarr_xml_path: Path) -> tuple[
     Return string in format: {{1,1,1},{2,2,2},{4,4,4},{8,8,8}}
     '''
     omezarr_xml_path = ensure_path(omezarr_xml_path)
-    zarr_dir = str(omezarr_xml_path).removesuffix('.xml')
+    zarr_dir = Path(str(omezarr_xml_path).removesuffix('.xml'))
+    if not zarr_dir.is_dir():
+        zarr_ref = ET.parse(omezarr_xml_path).find('./SequenceDescription/ImageLoader/zarr')
+        if zarr_ref is None or not zarr_ref.text:
+            raise ValueError(f'No OME-Zarr collection path in {omezarr_xml_path}')
+        if zarr_ref.get('type') == 'relative':
+            zarr_dir = (omezarr_xml_path.parent / zarr_ref.text).resolve()
+        else:
+            parsed = urlparse(zarr_ref.text)
+            if parsed.scheme not in ('', 'file'):
+                raise ValueError(f'Unsupported OME-Zarr URI in {omezarr_xml_path}: {zarr_ref.text}')
+            zarr_dir = Path(unquote(parsed.path) if parsed.scheme == 'file' else zarr_ref.text)
     zattrs_list = list_mesospim_ome_zarr_zattrs(zarr_dir)
+    if not zattrs_list:
+        raise FileNotFoundError(f'No tile .zattrs or zarr.json found in {zarr_dir} for {omezarr_xml_path}')
     zattr_file = zattrs_list[0]
     zattr_data = json.loads(zattr_file.read_text())
     # v2: multiscales at the top level; v3: nested under attributes.ome
@@ -1183,10 +1264,6 @@ def mesospim_metadata_to_bigstitcher_xml(
     imageloader = ET.SubElement(sequence_description, 'ImageLoader')
     imageloader.set('format', 'bdv.multimg.zarr')
     imageloader.set('version', '3.0')
-    # The declared zarr version must match the converter's output: sharded
-    # OME-Zarr 0.5 sources are zarr v3 groups (zarr.json, no .zattrs) - the
-    # bdv.multimg.zarr loader reads null multiscales if the XML says ZarrV2.
-    imageloader.set('zarr.version', 'ZarrV3' if OMEZARR_OME_VERSION == '0.5' else 'ZarrV2')
 
     # spimdata/SequenceDescription/ViewSetups:
     viewsetups = ET.SubElement(sequence_description, 'ViewSetups')
@@ -1200,6 +1277,17 @@ def mesospim_metadata_to_bigstitcher_xml(
     else:
         parent_dir_name = output_xml_path.parent.name
         zarr.text = f'{parent_dir_name}.ome.zarr'
+
+    # Existing microscope tiles can be v2 even when the converter is configured
+    # for v3. Fiji must use the version of the actual tile, not the config default.
+    first_tile = output_xml_path.parent / zarr.text / first_metadata_entry['file_name']
+    if (first_tile / 'zarr.json').is_file():
+        zarr_version = 'ZarrV3'
+    elif (first_tile / '.zgroup').is_file():
+        zarr_version = 'ZarrV2'
+    else:
+        zarr_version = 'ZarrV3' if OMEZARR_OME_VERSION == '0.5' else 'ZarrV2'
+    imageloader.set('zarr.version', zarr_version)
 
     # spimdata/SequenceDescription/ImageLoader/zgroups
     zgroups = ET.SubElement(imageloader, 'zgroups')

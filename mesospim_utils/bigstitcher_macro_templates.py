@@ -96,7 +96,7 @@ BIGSTITCHER_ALIGN_OMEZARR_OUT = '''
 // It can be run headlessly in Fiji with BigStitcher installed
 
 print("");
-print("BIGSTITCHER_PARAMS: link_relative={link_relative} link_absolute={link_absolute} icp_maximum_error={icp_maximum_error} icp_lambda={icp_lambda} dog_intensity_mode={dog_intensity_mode} dog_min_intensity={dog_min_intensity} dog_max_intensity={dog_max_intensity}");
+print("BIGSTITCHER_PARAMS: link_relative={link_relative} link_absolute={link_absolute} icp_maximum_error={icp_maximum_error} icp_lambda={icp_lambda} dog_max_detections={dog_max_detections} dog_intensity_mode={dog_intensity_mode} dog_min_intensity={dog_min_intensity} dog_max_intensity={dog_max_intensity}");
 
 // --------------------------------------------------------------------
 // STAGE 1: Tile alignment using channels=[Average Channels]
@@ -160,6 +160,8 @@ fix_group_0-0");
 // STAGE 2: 3 Level Interest Point Refinement for channel alignment
 // --------------------------------------------------------------------
 
+// Detect points per view: grouping tiles fuses the entire stitched volume in RAM.
+
 // select= xml file path to the ome.zarr.xml file
 // downsample_in_x/y/z = downsampling factors for alignment (1 = no downsampling)
 
@@ -179,11 +181,13 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+{dog_limit_first}group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={12}x \
 downsample_z={13}x \
-{dog_intensity_sub}compute_on=[CPU (Java)]");
+{dog_intensity_sub}{dog_limit_sub}compute_on=[CPU (Java)]");
 
 print("");
 print("----------------------------------------------------------------------------------------");
@@ -225,11 +229,13 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+{dog_limit_first}group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={14}x \
 downsample_z={15}x \
-{dog_intensity_sub}compute_on=[CPU (Java)]");
+{dog_intensity_sub}{dog_limit_sub}compute_on=[CPU (Java)]");
 
 print("");
 print("----------------------------------------------------------------------------------------");
@@ -271,11 +277,13 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+{dog_limit_first}group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={16}x \
 downsample_z={17}x \
-{dog_intensity_sub}compute_on=[CPU (Java)]");
+{dog_intensity_sub}{dog_limit_sub}compute_on=[CPU (Java)]");
 
 print("");
 print("----------------------------------------------------------------------------------------");
@@ -361,7 +369,7 @@ BIGSTITCHER_ALIGN_HDF5_OUT = '''
 // It can be run headlessly in Fiji with BigStitcher installed
 
 print("");
-print("BIGSTITCHER_PARAMS: link_relative={link_relative} link_absolute={link_absolute} icp_maximum_error={icp_maximum_error} icp_lambda={icp_lambda} dog_intensity_mode={dog_intensity_mode} dog_min_intensity={dog_min_intensity} dog_max_intensity={dog_max_intensity}");
+print("BIGSTITCHER_PARAMS: link_relative={link_relative} link_absolute={link_absolute} icp_maximum_error={icp_maximum_error} icp_lambda={icp_lambda} dog_max_detections={dog_max_detections} dog_intensity_mode={dog_intensity_mode} dog_min_intensity={dog_min_intensity} dog_max_intensity={dog_max_intensity}");
 
 // --------------------------------------------------------------------
 // STAGE 1: Tile alignment using channels=[Average Channels]
@@ -425,6 +433,8 @@ fix_group_0-0");
 // STAGE 2: 3 Level Interest Point Refinement for channel alignment
 // --------------------------------------------------------------------
 
+// Detect points per view: grouping tiles fuses the entire stitched volume in RAM.
+
 // select= xml file path to the ome.zarr.xml file
 // downsample_in_x/y/z = downsampling factors for alignment (1 = no downsampling)
 
@@ -444,11 +454,13 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+{dog_limit_first}group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={12}x \
 downsample_z={13}x \
-{dog_intensity_sub}compute_on=[CPU (Java)]");
+{dog_intensity_sub}{dog_limit_sub}compute_on=[CPU (Java)]");
 
 print("");
 print("----------------------------------------------------------------------------------------");
@@ -490,11 +502,13 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+{dog_limit_first}group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={14}x \
 downsample_z={15}x \
-{dog_intensity_sub}compute_on=[CPU (Java)]");
+{dog_intensity_sub}{dog_limit_sub}compute_on=[CPU (Java)]");
 
 print("");
 print("----------------------------------------------------------------------------------------");
@@ -536,11 +550,13 @@ process_tile=[All tiles] \
 process_timepoint=[All Timepoints] \
 type_of_interest_point_detection=Difference-of-Gaussian \
 label_interest_points=beads \
+{dog_limit_first}group_tiles=false \
+group_illuminations=false \
 {dog_intensity_first}subpixel_localization=[3-dimensional quadratic fit] \
 interest_point_specification=[Comparable to Sample & small (beads)] \
 downsample_xy={16}x \
 downsample_z={17}x \
-{dog_intensity_sub}compute_on=[CPU (Java)]");
+{dog_intensity_sub}{dog_limit_sub}compute_on=[CPU (Java)]");
 
 print("");
 print("----------------------------------------------------------------------------------------");
@@ -1899,12 +1915,17 @@ call("java.lang.System.exit", "0");
 _OME_TEMPLATE = BIGSTITCHER_ALIGN_OMEZARR_OUT
 _OME_STAGE3_AT = _OME_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 3: Image Fusion into OME-Zarr')
 _OME_STAGE1_AT = _OME_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 1: Tile alignment using channels=[Average Channels]')
+_OME_STAGE2_AT = _OME_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 2: 3 Level Interest Point Refinement')
 _EXIT_LINES = '\n// hard-exit JVM so Slurm releases resources\ncall("java.lang.System.exit", "0");\n'
 
 BIGSTITCHER_ALIGN_ONLY_OUT = _OME_TEMPLATE[:_OME_STAGE3_AT] + _EXIT_LINES
+BIGSTITCHER_ALIGN_ONLY_NO_INTEREST_POINTS_OUT = _OME_TEMPLATE[:_OME_STAGE2_AT] + _EXIT_LINES
+BIGSTITCHER_ALIGN_OMEZARR_NO_INTEREST_POINTS_OUT = _OME_TEMPLATE[:_OME_STAGE2_AT] + _OME_TEMPLATE[_OME_STAGE3_AT:]
 BIGSTITCHER_FUSE_ONLY_OMEZARR_OUT = _OME_TEMPLATE[:_OME_STAGE1_AT] + _OME_TEMPLATE[_OME_STAGE3_AT:]
 
 _HDF_TEMPLATE = BIGSTITCHER_ALIGN_HDF5_OUT
 _HDF_STAGE3_AT = _HDF_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 3: Image Fusion into HDF5')
 _HDF_STAGE1_AT = _HDF_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 1: Tile alignment using channels=[Average Channels]')
+_HDF_STAGE2_AT = _HDF_TEMPLATE.index('// --------------------------------------------------------------------\n// STAGE 2: 3 Level Interest Point Refinement')
+BIGSTITCHER_ALIGN_HDF5_NO_INTEREST_POINTS_OUT = _HDF_TEMPLATE[:_HDF_STAGE2_AT] + _HDF_TEMPLATE[_HDF_STAGE3_AT:]
 BIGSTITCHER_FUSE_ONLY_HDF5_OUT = _HDF_TEMPLATE[:_HDF_STAGE1_AT] + _HDF_TEMPLATE[_HDF_STAGE3_AT:]

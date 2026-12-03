@@ -45,6 +45,7 @@ from bigstitcher import (does_dir_contain_bigstitcher_metadata,
                          get_missing_tiff_planes_by_channel,
                          is_bigstitcher_tiff_series_complete,
                          is_tiff_generation_log_successful,
+                         mesospim_metadata_to_bigstitcher_xml,
                          should_skip_bigstitcher_run)
 from omezarr import OmeZarrV2Multiscale
 
@@ -103,6 +104,20 @@ def get_omezarr_output_directory_for_btf_conversion(dir_loc: Path, file_type: st
     return dir_loc / 'ome_zarr' / f'{prefix}.ome.zarr'
 
 
+def find_omezarr_tile_collection(dir_loc: Path) -> Path | None:
+    '''
+    Return the top-level directory that holds tile OME-Zarr datasets for an
+    acquisition written directly as OME-Zarr (no BigStitcher XML yet), e.g.:
+      {acquisition}/{collection}.ome.zarr/{tile}.ome.zarr
+    Returns None when no such collection is found.
+    '''
+    dir_loc = ensure_path(dir_loc)
+    for candidate in sorted(dir_loc.glob('*.ome.zarr')):
+        if candidate.is_dir() and any(candidate.glob('*.ome.zarr')):
+            return candidate
+    return None
+
+
 def queue_bigstitcher_xml(dir_loc: Path, collection_dir: Path, after_job_number: int = None, supernice: bool = False):
     from constants import SLURM_PARAMETERS_FOR_DEPENDENCIES
 
@@ -129,7 +144,7 @@ def queue_bigstitcher_xml(dir_loc: Path, collection_dir: Path, after_job_number:
     )
 
 
-def queue_bigstitcher_alignment(dir_loc: Path, collection_dir: Path, final_file_type: str, ims_resolution_level: int = 0, after_job_number: int = None, supernice: bool = False):
+def queue_bigstitcher_alignment(dir_loc: Path, collection_dir: Path, final_file_type: str, ims_resolution_level: int = 0, after_job_number: int = None, supernice: bool = False, interest_points: bool = True):
     from constants import SLURM_PARAMETERS_FOR_BIGSTITCHER
 
     if final_file_type.lower() in {'ims', 'tiff'}:
@@ -148,6 +163,8 @@ def queue_bigstitcher_alignment(dir_loc: Path, collection_dir: Path, final_file_
     cmd += f' --ims-resolution-level {ims_resolution_level}'
     if supernice:
         cmd += ' --supernice'
+    if not interest_points:
+        cmd += ' --no-interest-points'
 
     return wrap_slurm(
         cmd,
@@ -176,7 +193,8 @@ def automated_method_slurm(dir_loc: Path,
                            basicpy: Annotated[bool,typer.Option(help="Run BaSiCPy flat-field correction after deconvolution and before gain correction")]=False,
                            gain_correction: Annotated[bool,typer.Option(help="Run gain correction after deconvolution and BaSiCPy")]=False,
                            ims_resolution_level: Annotated[int,typer.Option(help="OME-Zarr multiscale resolution level to convert when --final-file-type ims or tiff")]=0,
-                           supernice: Annotated[bool,typer.Option(help="Submit all downstream slurm jobs will elevated nice value")]=False
+                           supernice: Annotated[bool,typer.Option(help="Submit all downstream slurm jobs will elevated nice value")]=False,
+                           interest_points: Annotated[bool,typer.Option(help="Run three interest-point detection and ICP refinement passes after phase-correlation registration")]=True
                            ):
     '''
     Automate the processing of all data in a mesospim directory using SLURM
@@ -234,10 +252,34 @@ def automated_method_slurm(dir_loc: Path,
 
     if omezarr_path:
         file_type = '.ome.zarr'
-    elif file_type is None and len(tuple(dir_loc.glob('*.btf'))) > 0:
-        file_type = '.btf'
     else:
-        raise FileNotFoundError(f"Supported file types [.ome.zarr, .btf] were not found: '{dir_loc}'")
+        requested_type = file_type.lower() if file_type else None
+        if requested_type not in (None, '.btf', '.ome.zarr'):
+            raise ValueError(f"Unsupported --file-type: '{file_type}'. Supported: .ome.zarr, .btf")
+
+        btf_present = len(tuple(dir_loc.glob('*.btf'))) > 0
+        omezarr_collection = find_omezarr_tile_collection(dir_loc)
+
+        if requested_type == '.btf' or (requested_type is None and btf_present):
+            if not btf_present:
+                raise FileNotFoundError(f"--file-type .btf was requested but no .btf files were found: '{dir_loc}'")
+            file_type = '.btf'
+        elif omezarr_collection:
+            dir_loc = omezarr_collection
+            file_type = '.ome.zarr'
+        else:
+            raise FileNotFoundError(f"Supported file types [.ome.zarr, .btf] were not found: '{dir_loc}'")
+
+    # Create the BigStitcher XML upfront so it exists before any processing starts
+    if file_type == '.ome.zarr':
+        xml_path = Path(dir_loc.as_posix() + '.xml')
+        if not xml_path.exists():
+            print(f'Creating BigStitcher XML before processing starts: {xml_path}')
+            mesospim_metadata_to_bigstitcher_xml(
+                output_xml_path=xml_path,
+                different_relative_zarr_path=dir_loc.name,
+                modify_filename_in_xml='.ome.zarr',
+            )
 
     job_number = None
     slurm_log_dir = get_slurm_log_location(dir_loc)
@@ -300,7 +342,7 @@ def automated_method_slurm(dir_loc: Path,
         print('Setting up script to manage BigStitcher conversions after OME-Zarr preprocessing/deconvolution')
         job_number = queue_bigstitcher_xml(dir_loc, out_dir, after_job_number=job_number, supernice=supernice)
         print(f'Queued BigStitcher XML build process number: {job_number}')
-        job_number = queue_bigstitcher_alignment(dir_loc, out_dir, final_file_type, ims_resolution_level=ims_resolution_level, after_job_number=job_number, supernice=supernice)
+        job_number = queue_bigstitcher_alignment(dir_loc, out_dir, final_file_type, ims_resolution_level=ims_resolution_level, after_job_number=job_number, supernice=supernice, interest_points=interest_points)
         print(f'Dependency process number: {job_number}')
 
 
@@ -410,7 +452,7 @@ def get_intermediate_file_type_for_bigstitcher_alignment(final_file_type: str):
 
 
 @app.command()
-def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file_type: str='omezarr', ims_resolution_level: int=0, supernice: bool=False, stages: str='align+fuse'):
+def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file_type: str='omezarr', ims_resolution_level: int=0, supernice: bool=False, stages: str='align+fuse', interest_points: Annotated[bool, typer.Option(help="Run interest-point detection and ICP refinement after phase-correlation registration")]=True):
 
     if supernice:
         set_super_nice()
@@ -451,7 +493,7 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
         print(f'Skipping BigStitcher rerun: {skip_reason}')
         job_number = None
     elif stages == 'align':
-        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, stages=stages)
+        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, stages=stages, interest_points=interest_points)
         cmd = BIGSTITCHER_ALIGN_TEMPLATE.format(macro_file)
         cmd += f' && printf "BIGSTITCHER_ALIGN_SUCCESS: {Path(macro_file).name}\\n"'
         job_number = wrap_slurm(cmd, SLURM_PARAMETERS_FOR_BIGSTITCHER, slurm_log_dir,
@@ -468,7 +510,7 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
                                 after_slurm_jobs=None, username=username, log_suffix=f'fuse_only_bigstitcher')
         print(f'BigStitcher fuse-only process number: {job_number}')
     else:
-        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type)
+        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, interest_points=interest_points)
         cmd = BIGSTITCHER_ALIGN_TEMPLATE.format(macro_file)
         # -nt (not just -e): a stale container from a previous run must not
         # count as success when BigStitcher refuses to create it

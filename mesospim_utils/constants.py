@@ -34,7 +34,11 @@ slurm = config.get('slurm')
 
 LOCATION_OF_MESOSPIM_UTILS_INSTALL = general.get('location_module')
 REPO_ROOT = Path(LOCATION_OF_MESOSPIM_UTILS_INSTALL).parent
-UV_PYTHON_PREFIX = f'uv run --project {REPO_ROOT} python'
+# uv binary used to run the project Python; falls back to bare 'uv' (PATH lookup)
+# when the config key is absent. Set an absolute path per machine when uv is not
+# on PATH for SLURM jobs.
+UV_LOCATION = general.get('location_uv', 'uv')
+UV_PYTHON_PREFIX = f'{UV_LOCATION} run --project {REPO_ROOT} python'
 BASICPY_PROJECT_DIR = REPO_ROOT / 'basicpy_env'
 LOCATION_PYIMARISWRITER_ENV = general.get('location_pyimariswriter_environment')
 METADATA_FILENAME = general.get('metadata_filename')
@@ -194,6 +198,8 @@ BIGSTITCHER_LINK_RELATIVE = float(BIGSTITCHER.get('link_relative', 2.5))
 BIGSTITCHER_LINK_ABSOLUTE = float(BIGSTITCHER.get('link_absolute', 3.5))
 BIGSTITCHER_ICP_MAXIMUM_ERROR = int(BIGSTITCHER.get('icp_maximum_error', 5))
 BIGSTITCHER_ICP_LAMBDA = float(BIGSTITCHER.get('icp_lambda', 0.10))
+BIGSTITCHER_REFINEMENT_COARSER_LEVELS = int(BIGSTITCHER.get('refinement_coarser_levels', 1))
+BIGSTITCHER_DOG_MAX_DETECTIONS = int(BIGSTITCHER.get('dog_max_detections', 3000))
 
 # Adaptive STAGE 1 downsampling from the metadata overlap: 'overlap' as a
 # downsample_in_x/y/z value computes the largest lateral downsample keeping the
