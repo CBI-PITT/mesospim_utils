@@ -18,7 +18,6 @@ from constants import (
 from metadata import (
     collect_all_metadata,
     get_first_entry,
-    determine_xyz_resolution,
     affine_microns_to_translation_zyx,
     get_entry_for_file_name
 )
@@ -32,7 +31,6 @@ from slurm import (
     set_super_nice
 )
 from utils import ensure_path, common_prefix, strip_after
-from imaris import convert_ims
 from bigstitcher import (does_dir_contain_bigstitcher_metadata,
                          get_bigstitcher_omezarr_alignment_marco,
                          make_bigstitcher_slurm_dir_and_macro,
@@ -60,9 +58,10 @@ def shell_double_quote(value: str | Path) -> str:
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def get_pyimariswriter_root_application() -> str:
+def get_pyimariswriter_root_application(converter_script: Path | None = None) -> str:
     pyimaris_python = LOCATION_PYIMARISWRITER_ENV
-    converter_script = LOCATION_OF_MESOSPIM_UTILS_INSTALL / 'omezarr_to_ims.py'
+    if converter_script is None:
+        converter_script = LOCATION_OF_MESOSPIM_UTILS_INSTALL / 'omezarr_to_ims.py'
 
     cmd = f'PYIW_PYTHON={shell_double_quote(pyimaris_python)}; '
     cmd += 'PYIW_ENV_ROOT="$(dirname \"$(dirname \"$PYIW_PYTHON\")\")"; '
@@ -433,12 +432,11 @@ def convert_btf_tiles_to_omezarr_slurm_array(dir_loc: Path, file_type: str='.btf
 
 def get_intermediate_file_type_for_bigstitcher_alignment(final_file_type: str):
     '''
-    Given the desired final file type (omezarr, hdf5, ims, tiff) return the fused_file_type and final_file_type.
-     fused_file_type is used for bigstitcher fusion.
-     final_file_type is the final output format after bigstitcher alignment and fusion.
-     '''
+    Normalize the output format. 'ims' uses tile OME-Zarr after registration;
+    other formats use fused_file_type for BigStitcher fusion.
+    '''
 
-    if final_file_type.lower() == 'omezarr':
+    if final_file_type.lower() in ('omezarr', 'ome.zarr', '.ome.zarr'):
         return 'omezarr', 'omezarr'
     elif final_file_type.lower() == 'hdf5':
         return 'hdf5', 'hdf5'
@@ -470,21 +468,33 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
     username = first_metadata_entry.get('username', "")
     source_omezarr_xml = does_dir_contain_bigstitcher_metadata(dir_loc)
     source_omezarr_dir = get_ome_zarr_directory_from_xml(source_omezarr_xml) if source_omezarr_xml else None
+    if final_file_type.lower() == 'ims' and fused_file_type.lower() != 'omezarr':
+        raise ValueError('Direct IMS export requires OME-Zarr source tiles; use --fused-file-type omezarr')
     reference_tile_omezarr = None
     if fused_file_type.lower() == 'omezarr' and final_file_type.lower() in {'ims', 'tiff'} and source_omezarr_dir is None:
         raise FileNotFoundError(f'Could not locate source OME-Zarr directory from BigStitcher metadata in {dir_loc}')
     if source_omezarr_dir is not None:
         reference_tile_omezarr = get_reference_multiscale_tile_path(source_omezarr_dir)
 
-    skip_bigstitcher, skip_reason = should_skip_bigstitcher_run(
-        dir_loc,
-        fused_file_type,
-        final_file_type,
-        slurm_log_dir,
-        metadata_by_channel,
-    )
+    direct_ims = fused_file_type.lower() == 'omezarr' and final_file_type.lower() == 'ims'
+    if direct_ims and stages not in ('align+fuse', 'align'):
+        raise ValueError('Direct IMS export needs registration; use --stages align+fuse or align')
+    if direct_ims:
+        # A previous fused montage is not evidence that this IMS run has aligned.
+        skip_bigstitcher, skip_reason = False, ''
+    else:
+        skip_bigstitcher, skip_reason = should_skip_bigstitcher_run(
+            dir_loc, fused_file_type, final_file_type, slurm_log_dir, metadata_by_channel)
 
     fused_out_dir_or_file = get_bigstitcher_fused_output_path(dir_loc, format=fused_file_type)
+    ims_out_file = None
+    if direct_ims and stages != 'align':
+        ims_out_file = fused_out_dir_or_file.parent / f'{fused_out_dir_or_file.name[:-9]}.ims'
+        if ims_out_file.is_file() and ims_out_file.stat().st_size > 0:
+            print(f'Skipping direct IMS export: output already exists at {ims_out_file}')
+            return
+        if ims_out_file.exists():
+            raise FileExistsError(f'Incomplete IMS output must be removed before retrying: {ims_out_file}')
     tiff_series_out_dir = None
     if fused_file_type.lower() == 'omezarr' and final_file_type.lower() in {'ims', 'tiff'}:
         tiff_series_out_dir = get_bigstitcher_tiff_series_output_path(fused_out_dir_or_file)
@@ -492,9 +502,11 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
     if skip_bigstitcher:
         print(f'Skipping BigStitcher rerun: {skip_reason}')
         job_number = None
-    elif stages == 'align':
-        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, stages=stages, interest_points=interest_points)
+    elif stages == 'align' or direct_ims:
+        bigstitcher_dir, fused_out_dir_or_file, macro_file = make_bigstitcher_slurm_dir_and_macro(dir_loc, format=fused_file_type, stages='align', interest_points=interest_points)
         cmd = BIGSTITCHER_ALIGN_TEMPLATE.format(macro_file)
+        if direct_ims:
+            cmd += f' && [ "{source_omezarr_xml}" -nt "{macro_file}" ]'
         cmd += f' && printf "BIGSTITCHER_ALIGN_SUCCESS: {Path(macro_file).name}\\n"'
         job_number = wrap_slurm(cmd, SLURM_PARAMETERS_FOR_BIGSTITCHER, slurm_log_dir,
                                 after_slurm_jobs=None, username=username, log_suffix=f'align_only_bigstitcher')
@@ -529,6 +541,42 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
     if stages == 'align':
         return
 
+    if direct_ims:
+        from constants import (SLURM_PARAMETERS_VIRTUAL_IMS, VIRTUAL_IMS_READER_THREADS,
+                               VIRTUAL_IMS_WRITER_THREADS, VIRTUAL_IMS_PREFETCHED_BLOCKS,
+                               VIRTUAL_IMS_SOURCE_CACHE_GIB)
+        from metadata import find_metadata_dir
+
+        dataset_root = find_metadata_dir(dir_loc)
+        if dataset_root is None:
+            raise FileNotFoundError(f'Cannot find dataset root for registered mosaic: {dir_loc}')
+        manifest_path = dataset_root / 'mosaic.json'
+        manifest_command = f'{mesospim_root_application}/registered_mosaic.py'
+        manifest_command += f' {shell_double_quote(source_omezarr_xml)} {shell_double_quote(dataset_root)}'
+        manifest_job = wrap_slurm(
+            manifest_command, SLURM_PARAMETERS_FOR_DEPENDENCIES, slurm_log_dir,
+            after_slurm_jobs=[job_number], username=username, log_suffix='register_virtual_mosaic')
+
+        channel_names, channel_colors = get_ims_channel_names_and_colors(metadata_by_channel)
+        converter_script = LOCATION_OF_MESOSPIM_UTILS_INSTALL / 'virtual_ims_to_ims.py'
+        cmd = get_pyimariswriter_root_application(converter_script)
+        cmd += f' {shell_double_quote(manifest_path)} {shell_double_quote(ims_out_file)}'
+        cmd += f' --level {ims_resolution_level}'
+        cmd += ' --channel-names ' + ' '.join(shell_double_quote(name) for name in channel_names)
+        cmd += ' --channel-colors ' + ' '.join(
+            shell_double_quote(f'{rgb[0]},{rgb[1]},{rgb[2]}') for rgb in channel_colors)
+        cmd += f' --reader-threads {VIRTUAL_IMS_READER_THREADS}'
+        cmd += f' --writer-threads {VIRTUAL_IMS_WRITER_THREADS}'
+        cmd += f' --max-prefetched-blocks {VIRTUAL_IMS_PREFETCHED_BLOCKS}'
+        cmd += f' --source-cache-gib {VIRTUAL_IMS_SOURCE_CACHE_GIB}'
+        if source_omezarr_dir.name.endswith('_GCORR.ome.zarr'):
+            cmd += ' --ignore-saved-gains'
+        export_job = wrap_slurm(
+            cmd, SLURM_PARAMETERS_VIRTUAL_IMS, slurm_log_dir,
+            after_slurm_jobs=[manifest_job], username=username, log_suffix='virtual_tiles_to_ims')
+        print(f'Registered virtual tiles to IMS: {export_job} (manifest {manifest_job}, alignment {job_number})')
+        return
+
     if final_file_type.lower() == 'omezarr' and not final_file_type.lower() == 'ims':
         if skip_bigstitcher:
             return
@@ -539,81 +587,39 @@ def big_stitcher_align(dir_loc: Path, fused_file_type: str='omezarr', final_file
                                 after_slurm_jobs=[job_number] if job_number else None, username=username, log_suffix=f'fix_bigstitcher_omezarr_metadata')
         print(f'BigStitcher Fix OME-Zarr Metadata Scale: {job_number}')
 
-    elif fused_file_type.lower() == 'hdf5' and final_file_type.lower() == 'ims':
-        from constants import SLURM_PARAMETERS_IMARIS_CONVERTER
-        metadata = collect_all_metadata(dir_loc)
-        first_entry = get_first_entry(metadata)
-        res = determine_xyz_resolution(first_entry) #zyx
-
-        current_script, log_location, out_dir = convert_ims(fused_out_dir_or_file, res=res, run_conversion=False)
-        job_number = wrap_slurm(current_script,
-                                SLURM_PARAMETERS_IMARIS_CONVERTER, slurm_log_dir,
-                                after_slurm_jobs=[job_number] if job_number else None, username=username, log_suffix=f'queue_hdf5_to_ims')
-        print(f'BigStitcher HDF5 Convert to IMS: {job_number}')
-
-
-    elif fused_file_type.lower() == 'omezarr' and final_file_type.lower() in {'ims', 'tiff'}:
+    elif fused_file_type.lower() == 'omezarr' and final_file_type.lower() == 'tiff':
         fused_out_dir_or_file = ensure_path(fused_out_dir_or_file)
-        if final_file_type.lower() == 'tiff':
-            tiff_series_dir_name = str(fused_out_dir_or_file.name[:-9]) + '_tiffstack'
-            tiff_series_out_dir = fused_out_dir_or_file.parent / tiff_series_dir_name
-            missing_tiff_planes_by_channel = get_missing_tiff_planes_by_channel(
-                slurm_log_dir,
-                tiff_series_out_dir,
-                reference_tile_omezarr,
-                num_channels=len(metadata_by_channel),
-                resolution_level=ims_resolution_level,
-            )
-
-            if not missing_tiff_planes_by_channel:
-                extraction_job_numbers = []
-                print(f'Skipping OME-Zarr to TIFF extraction: complete TIFF stack with per-plane success markers already exists at {tiff_series_out_dir}')
-            else:
-                extraction_job_numbers = queue_omezarr_tiff_extraction_arrays(
-                    fused_omezarr_directory=fused_out_dir_or_file,
-                    reference_tile_omezarr_directory=reference_tile_omezarr,
-                    num_channels=len(metadata_by_channel),
-                    output_directory=tiff_series_out_dir,
-                    resolution_level=ims_resolution_level,
-                    slurm_log_dir=slurm_log_dir,
-                    username=username,
-                    after_slurm_jobs=[job_number] if job_number else None,
-                    missing_z_by_channel=missing_tiff_planes_by_channel,
-                    prefix='composite',
-                )
-                if extraction_job_numbers:
-                    job_number = extraction_job_numbers[-1]
-                total_missing_tiff_planes = sum(len(z_values) for z_values in missing_tiff_planes_by_channel.values())
-                print(f'Convert OME-Zarr to Tiff Stack: {extraction_job_numbers} ({total_missing_tiff_planes} missing planes across {len(missing_tiff_planes_by_channel)} channels)')
-
-            return
-
-        from constants import SLURM_PARAMETERS_IMARIS_CONVERTER
-
-        ome_zarr = OmeZarrV2Multiscale(reference_tile_omezarr)
-        level_info = ome_zarr.get_level_zyx_info(ims_resolution_level)
-        scale_zyx = level_info['scale_zyx']
-        res_z, res_y, res_x = scale_zyx
-        channel_names, channel_colors = get_ims_channel_names_and_colors(metadata_by_channel)
-
-        ims_out_file = fused_out_dir_or_file.parent / f'{fused_out_dir_or_file.name[:-9]}.ims'
-        cmd = f'{get_pyimariswriter_root_application()} "{fused_out_dir_or_file}" "{ims_out_file}"'
-        cmd += f' --voxel-size-zyx-um {res_z} {res_y} {res_x}'
-        cmd += ' --channel-names ' + ' '.join(f'"{name}"' for name in channel_names)
-        cmd += ' --channel-colors ' + ' '.join(
-            f'"{rgb[0]},{rgb[1]},{rgb[2]}"' for rgb in channel_colors
-        )
-        cmd += f' --level {ims_resolution_level}'
-
-        job_number = wrap_slurm(
-            cmd,
-            SLURM_PARAMETERS_IMARIS_CONVERTER,
+        tiff_series_dir_name = str(fused_out_dir_or_file.name[:-9]) + '_tiffstack'
+        tiff_series_out_dir = fused_out_dir_or_file.parent / tiff_series_dir_name
+        missing_tiff_planes_by_channel = get_missing_tiff_planes_by_channel(
             slurm_log_dir,
-            after_slurm_jobs=[job_number] if job_number else None,
-            username=username,
-            log_suffix='omezarr_to_ims',
+            tiff_series_out_dir,
+            reference_tile_omezarr,
+            num_channels=len(metadata_by_channel),
+            resolution_level=ims_resolution_level,
         )
-        print(f'Convert OME-Zarr to IMS File: {job_number}')
+
+        if not missing_tiff_planes_by_channel:
+            extraction_job_numbers = []
+            print(f'Skipping OME-Zarr to TIFF extraction: complete TIFF stack with per-plane success markers already exists at {tiff_series_out_dir}')
+        else:
+            extraction_job_numbers = queue_omezarr_tiff_extraction_arrays(
+                fused_omezarr_directory=fused_out_dir_or_file,
+                reference_tile_omezarr_directory=reference_tile_omezarr,
+                num_channels=len(metadata_by_channel),
+                output_directory=tiff_series_out_dir,
+                resolution_level=ims_resolution_level,
+                slurm_log_dir=slurm_log_dir,
+                username=username,
+                after_slurm_jobs=[job_number] if job_number else None,
+                missing_z_by_channel=missing_tiff_planes_by_channel,
+                prefix='composite',
+            )
+            if extraction_job_numbers:
+                job_number = extraction_job_numbers[-1]
+            total_missing_tiff_planes = sum(len(z_values) for z_values in missing_tiff_planes_by_channel.values())
+            print(f'Convert OME-Zarr to Tiff Stack: {extraction_job_numbers} ({total_missing_tiff_planes} missing planes across {len(missing_tiff_planes_by_channel)} channels)')
+        return
 
 
 def queue_omezarr_tiff_extraction_arrays(

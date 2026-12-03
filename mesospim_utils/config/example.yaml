@@ -102,6 +102,10 @@ ims_converter:
   wine_install_location: '/h20/home/lab/src/wine/wine64'
   imaris_installer_location: '/h20/home/lab/src/ImarisFileConverter 10.2.0/ImarisConvert.exe'
   compression_level: 6 #1-9
+  virtual_reader_threads: 4 # Zarr 3 reader threads; Blosc also uses native threads
+  virtual_writer_threads: 16
+  virtual_prefetched_blocks: 16
+  virtual_source_cache_gib: 32 # decoded source Z-slab LRU cache (in addition to writer/worker RAM)
 
 imaris_stitcher:
 
@@ -177,6 +181,15 @@ slurm:
     'PARALLEL_JOBS': 20
     'NICE': 0
     'TIME_LIMIT': # Specify a time limit for the job. This can kill jobs that get stuck but small times can also increase priority
+  virtual_ims:
+    'PARTITION': 'ai'
+    'CPUS': 36
+    'JOB_LABEL': 'virtual_ims'
+    'RAM_GB': 250
+    'GRES':
+    'PARALLEL_JOBS': 1
+    'NICE': 0
+    'TIME_LIMIT':
   omezarr:
     # OME-Zarr conversion, uses ome_zarr_multiscale_writer
     'PARTITION': 'compute' #multiple partitions can be specified with comma separation part1,par2

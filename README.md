@@ -147,10 +147,10 @@ Dependencies:
 
 1) SLURM: Used to manage processing tasks
 2) CUDA-capable GPU nodes: Required only when deconvolution runs
-3) Fiji with BigStitcher: Used for alignment and fusion of OME-Zarr datasets - downloaded and installed automatically on the first run if not present (see `mesospim_utils/fiji.py`)
+3) Fiji with BigStitcher: registers tiles; fusion is used for OME-Zarr/HDF5/TIFF outputs, not direct IMS - downloaded and installed automatically on the first run if not present (see `mesospim_utils/fiji.py`)
 4) PyImarisWriter conda environment: supplies the Linux native writer library and Python wrapper (`general.location_pyimariswriter_environment`). The `.ims` converter runs with the project's uv Python so it can read both Zarr v2 and v3.
 
-Wine and ImarisFileConverter_wine are no longer used by `automated-method-slurm`: the `.ims` conversion reads the fused OME-Zarr directly through PyImarisWriter. They are retained only for legacy workflows (`imaris.py`, `resample_ims.py`).
+Wine and ImarisFileConverter_wine are no longer used by `automated-method-slurm`: direct `.ims` export reads the registered tile OME-Zarr stores through PyImarisWriter. They are retained only for legacy workflows (`imaris.py`, `resample_ims.py`).
 
 ###### **Primary supported inputs for `automated-method-slurm`:**
 
@@ -172,7 +172,7 @@ The only required argument is the directory location of the MesoSPIM data. Every
 |---|---|---|
 | `DIR_LOC` (positional) | required | Directory of the MesoSPIM dataset (acquisition directory for `.btf`, or the directory holding an OME-Zarr collection) |
 | `--file-type` | auto-detect | Input type: `.ome.zarr` or `.btf`. Auto-detect: `.btf` files win, otherwise a top-level OME-Zarr tile collection is used. An explicit value is validated against the directory contents |
-| `--final-file-type` | `omezarr` | Final output format: `omezarr`, `hdf5`, `ims`, `tiff` |
+| `--final-file-type` | `omezarr` | Final output format: `omezarr` (also `ome.zarr`), `hdf5`, `ims`, `tiff`; IMS skips BigStitcher fusion |
 | `--decon` / `--no-decon` | on | Run deconvolution. Proceeds only when a refractive index is available from metadata or `--refractive-index`; skipped entirely with `--no-decon` |
 | `--objective` | from metadata/config | Name of the objective profile (from `decon.objectives` in the config) used for PSF parameters. See objective precedence below |
 | `--refractive-index` | from metadata | Sample refractive index; a manually supplied value overrides the metadata |
@@ -211,7 +211,7 @@ uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of
 # Re-stitch an existing OME-Zarr collection (e.g. a deconved output)
 uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of_omezarr_collection> --file-type .ome.zarr
 
-# Final output as Imaris .ims (converted directly from the fused OME-Zarr via PyImarisWriter in the conda env; no Wine)
+# Final output as Imaris .ims directly from registered tiles (no BigStitcher fusion or Wine)
 uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of_mesospim_acquisition_directory> --final-file-type ims
 
 # Final output as a TIFF series
@@ -224,8 +224,10 @@ uv run python -u mesospim_utils/automated.py automated-method-slurm <location_of
 ###### **Outputs (relative to `DIR_LOC`):**
 
 - `decon/<collection>.ome.zarr/` - deconvolved tile collection (when deconvolution runs)
-- `decon/<collection>_montage.ome.zarr/` - fused output (default `--final-file-type omezarr`); `tiff` and `ims` outputs are derived from this fused OME-Zarr
-- `logs_mesospim_utils/` - SLURM job logs; `BIGSTITCHER_SUCCESS: <montage name>` marks a completed alignment/fusion
+- `decon/<collection>_montage.ome.zarr/` - fused output (default `--final-file-type omezarr`); `tiff` is extracted from this montage
+- `decon/<collection>_montage.ims` (or `<dataset>/<collection>_montage.ims` without deconvolution) - direct registered-tile Imaris output
+- `<dataset>/mosaic.json.raw` - write-once backup of the original virtual manifest, if present; `<dataset>/mosaic.json` receives registered tile positions and paths for the final preprocessed collection
+- `logs_mesospim_utils/` - SLURM job logs; `BIGSTITCHER_ALIGN_SUCCESS` marks the IMS registration job; `BIGSTITCHER_SUCCESS` marks a completed fusion
 
 Re-running the chain on the same dataset skips work that is already complete: tiles with existing deconvolution or BaSiCPy outputs are skipped, and the BigStitcher XML/alignment stages run on the current collection.
 
@@ -240,15 +242,15 @@ Re-running the chain on the same dataset skips work that is already complete: ti
 # 4) Optional preprocessing: if `--basicpy` is enabled, it runs on the current OME-Zarr tiles and rebuilds multiscales.
 # 5) Optional preprocessing: if `--gain-correction` is enabled, it runs after BaSiCPy on the current OME-Zarr tiles and then rebuilds multiscales.
 # 6) A BigStitcher XML is generated for the final OME-Zarr tile collection.
-# 7) BigStitcher alignment and fusion run on SLURM using Fiji/BigStitcher.
-# 8) Final output is produced as OME-Zarr, HDF5, TIFF series, or IMS depending on `--final-file-type`.
+# 7) BigStitcher registration runs on SLURM; fusion runs only for OME-Zarr/HDF5/TIFF.
+# 8) For IMS, translate registrations to mosaic.json and export the final tiles directly.
 ```
 
-With `--no-interest-points`, step 7 still registers tiles by phase correlation and global optimization, then fuses them. It skips all three DoG detection and ICP refinement passes; alignment accuracy may differ, especially between channels. When `bigstitcher.chromatic_correction` is enabled, Stage 1 still compares channels individually. An already complete montage may cause BigStitcher to be skipped on a rerun regardless of this flag.
+With `--no-interest-points`, step 7 still registers tiles by phase correlation and global optimization. It skips all three DoG detection and ICP refinement passes; alignment accuracy may differ, especially between channels. When `bigstitcher.chromatic_correction` is enabled, Stage 1 still compares channels individually. A previous fused montage is never used as evidence that IMS registration has completed.
 
 When `--final-file-type tiff`, BigStitcher still fuses to a montage OME-Zarr first, then the fused dataset is extracted as a TIFF series and processing stops there.
 
-When `--final-file-type ims`, BigStitcher fuses to a montage OME-Zarr first and then builds the final IMS directly from that fused OME-Zarr. The project's uv Python reads Zarr v2 or v3 and uses the PyImarisWriter library from the configured `general.location_pyimariswriter_environment` on Linux. TIFF extraction is only used for the `tiff` final-output path.
+When `--final-file-type ims`, BigStitcher runs **registration only**. A dependent job reads each XML view registration, backs up the existing `<dataset>/mosaic.json` as `mosaic.json.raw` once, and writes a new `mosaic.json` pointing at the final preprocessed tiles. The export job uses the vendored virtual compositor with feather blending and the bounded Z-slab reader to write all channels directly to one IMS. It reads OME-Zarr 0.4/v2 and 0.5/v3 tiles in the project's Zarr-3-capable uv Python and loads PyImarisWriter's native library from `general.location_pyimariswriter_environment`. BigStitcher XML positions are rounded to integer voxels: subpixel shifts and ICP rotations/shears are not resampled; the largest ignored deviation is printed in the manifest job log. `--ims-resolution-level` chooses the source multiscale level. Saved `gain.json` is applied unless tiles have already been gain-corrected by the pipeline.
 
 If `--decon`, `--basicpy`, and `--gain-correction` are all enabled, execution order is always:
 
@@ -256,12 +258,13 @@ If `--decon`, `--basicpy`, and `--gain-correction` are all enabled, execution or
 2. `--basicpy`
 3. `--gain-correction`
 
-Cluster resources for every stage are configured per stage in the `slurm:` section of the config file: `dependencies`, `omezarr`, `decon`, `basicpy`, `gain_correction`, `align`, `ims_convert`, and `bigstitcher` - each with `PARTITION`, `CPUS`, `JOB_LABEL`, `RAM_GB`, `GRES`, `PARALLEL_JOBS`, `NICE`, and `TIME_LIMIT` keys. Defaults live in `mesospim_utils/config/example.yaml`, e.g.:
+Cluster resources for every stage are configured per stage in the `slurm:` section of the config file: `dependencies`, `omezarr`, `decon`, `basicpy`, `gain_correction`, `align`, `ims_convert`, `virtual_ims`, and `bigstitcher` - each with `PARTITION`, `CPUS`, `JOB_LABEL`, `RAM_GB`, `GRES`, `PARALLEL_JOBS`, `NICE`, and `TIME_LIMIT` keys. Defaults live in `mesospim_utils/config/example.yaml`, e.g.:
 
 - `decon`: partition `gpu`, `1300 GB` RAM, `gpu:1`, 32 parallel array jobs
 - `basicpy`: partition `ai`, `512 GB` RAM, `gpu:1`, 8 parallel jobs
 - `gain_correction`: partition `gpu`, `512 GB` RAM, no GPU request, 8 parallel jobs
 - `bigstitcher`: partition `gpu,ai`, `1000 GB` RAM, 4 parallel jobs
+- `virtual_ims`: partition `ai`, 36 CPUs, 250 GB RAM, with 4 reader threads, 16 writer threads, 16 prefetched blocks and a 32 GiB source cache (tunable under `ims_converter:`)
 
 If deconvolution is enabled, objective parameters will be discovered from the MesoSPIM metadata if it includes the  `[OBJECTIVE PARAMETERS]`
 section. These metadata objective parameters are used by `automated-method-slurm` only when `--objective` is not passed.

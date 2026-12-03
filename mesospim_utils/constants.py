@@ -139,6 +139,14 @@ IMARIS_CONVERTER_LOC = ims_converter.get('imaris_installer_location')
 IMS_CONVERTER_COMPRESSION_LEVEL = ims_converter.get('compression_level')
 
 SLURM_PARAMETERS_IMARIS_CONVERTER = slurm.get('ims_convert')
+SLURM_PARAMETERS_VIRTUAL_IMS = slurm.get('virtual_ims', {
+    'PARTITION': 'ai', 'CPUS': 36, 'JOB_LABEL': 'virtual_ims',
+    'RAM_GB': 250, 'GRES': None, 'PARALLEL_JOBS': 1, 'NICE': 0, 'TIME_LIMIT': None,
+})
+VIRTUAL_IMS_READER_THREADS = int(ims_converter.get('virtual_reader_threads', 4))
+VIRTUAL_IMS_WRITER_THREADS = int(ims_converter.get('virtual_writer_threads', 16))
+VIRTUAL_IMS_PREFETCHED_BLOCKS = int(ims_converter.get('virtual_prefetched_blocks', 16))
+VIRTUAL_IMS_SOURCE_CACHE_GIB = int(ims_converter.get('virtual_source_cache_gib', 32))
 
 #######################################################################################################################
 ####  Imaris Stitcher AND Imaris Resample constants ###
